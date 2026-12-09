@@ -18,8 +18,8 @@ Na Fase 2, a API é empacotada em Docker e executada no Amazon EKS, com PostgreS
 - Criação de ordens de serviço a partir de orçamentos aprovados.
 - Congelamento dos itens aprovados na O.S. e baixa transacional do estoque ao iniciar a execução.
 - Acompanhamento dos status da OS: `RECEBIDA`, `EM_DIAGNOSTICO`, `AGUARDANDO_APROVACAO`, `EM_EXECUCAO`, `FINALIZADA` e `ENTREGUE`.
+- Listagem prioritária das OS em andamento: em execução, aguardando aprovação, em diagnóstico e recebidas, com as mais antigas primeiro e sem as finalizadas e entregues.
 - Persistência e consulta do histórico de status das ordens de serviço.
-- Indicador de tempo médio de execução das OS por serviço.
 - Autenticação JWT e controle de acesso por perfil: `ADMIN`, `ATENDENTE` e `ESTOQUISTA`.
 - Documentação interativa via Swagger/OpenAPI.
 
@@ -66,19 +66,66 @@ Caso prefira depurar a aplicação pela IDE, inicie apenas o banco e execute a A
 
 ## Arquitetura da aplicação
 
-O código possui contextos em `core` com domínio, casos de uso e contratos de gateways. Controllers recebem as requisições; adapters de persistência conectam esses contratos ao JPA/PostgreSQL; classes de configuração montam as dependências. Também existe um pacote `service`; a conformidade arquitetural deve ser conferida por contexto.
+A API segue Clean Architecture. As regras de negócio ficam em `core`, que não conhece Spring, JPA nem HTTP; as camadas externas dependem do `core`, nunca o contrário.
 
-O diagrama representa a organização adotada no contexto Cliente, detalhado no [resumo de migração para Clean Architecture](docs/architecture/migracao-cliente-resumo.md). Ele não substitui a auditoria dos demais contextos.
+O `core` é dividido em oito contextos: **Cliente**, **Veículo**, **Serviço**, **Item de estoque**, **Movimentação de estoque**, **Orçamento**, **Ordem de serviço** e **Usuário**. Cada contexto segue a mesma estrutura:
+
+| Pacote | Responsabilidade |
+| --- | --- |
+| `core/<contexto>/domain` | Entidades e regras de negócio (por exemplo, o fluxo de status da O.S. em `StatusOrdemServico`). |
+| `core/<contexto>/usecase` | Casos de uso da aplicação, um por operação. |
+| `core/<contexto>/gateway` | Portas (interfaces) para persistência e serviços externos, implementadas fora do `core`. |
+| `adapter/web` | Controllers REST, DTOs, mappers e interfaces de documentação OpenAPI (`doc`). |
+| `adapter/persistence` | Implementação dos gateways com entidades e repositórios JPA. |
+| `adapter/security` | Implementação da criptografia de senha. |
+| `infra` | Montagem dos casos de uso como beans (`*UseCaseConfig`), relógio, tratamento global de erros, OpenAPI, JWT e Spring Security. |
+| `migration` | Execução exclusiva do Flyway (modo `--migrate-only`). |
 
 ```mermaid
 flowchart LR
-    HTTP[Controller e DTOs] --> UC[Casos de uso]
-    UC --> DOM[Dominio]
-    UC --> GW[Contrato de gateway]
-    AD[Adapter de persistencia] -. implementa .-> GW
-    AD --> JPA[Repository e entidades JPA]
-    JPA --> DB[(PostgreSQL)]
+    REQ[Requisicao HTTP] --> WEB
+
+    subgraph ADAPTER[adapter]
+        WEB[web: controllers, DTOs e mappers]
+        PERS[persistence: gateways JPA, entidades e repositories]
+        SEC[security: criptografia de senha]
+    end
+
+    subgraph CORE[core - 8 contextos]
+        UC[usecase]
+        DOM[domain]
+        GW[gateway - portas]
+        UC --> DOM
+        UC --> GW
+    end
+
+    subgraph INFRA[infra]
+        CFG[UseCaseConfig: monta os casos de uso]
+        JWT[Spring Security e JWT]
+    end
+
+    WEB --> UC
+    PERS -. implementa .-> GW
+    SEC -. implementa .-> GW
+    JWT -. implementa autenticacao .-> GW
+    CFG -. instancia .-> UC
+    PERS --> DB[(PostgreSQL)]
 ```
+
+Os contextos conversam entre si pelos casos de uso e gateways do `core`. Exemplos: gerar um orçamento abre a O.S. inicial; aprovar ou recusar o orçamento move a O.S.; entrar em execução baixa os itens do estoque.
+
+### Regra de dependência verificada por teste
+
+O teste [`ArquiteturaTest`](src/test/java/com/kap/mechanics_api/ArquiteturaTest.java), com ArchUnit, roda junto com a suíte e falha o build se alguma regra for quebrada:
+
+- `core` não depende de Spring, Jakarta, Hibernate nem MapStruct;
+- `core` não depende de `adapter`, `infra` nem dos pacotes legados da Fase 1;
+- `adapter/web` não acessa `adapter/persistence` nem Spring Data;
+- `adapter/persistence` não acessa `adapter/web` nem Spring Web;
+- os adapters não dependem de `infra`;
+- os pacotes legados (`controller`, `service`, `repository`, `dto`, `config`, `security` etc.) não podem voltar a existir.
+
+O histórico da migração está no [resumo de migração para Clean Architecture](docs/architecture/migracao-cliente-resumo.md).
 
 ## Infraestrutura AWS
 
@@ -222,6 +269,15 @@ O Deployment usa `SPRING_FLYWAY_ENABLED=false` e `SPRING_JPA_HIBERNATE_DDL_AUTO=
 
 Mantenha versionados os scripts, o modo `--migrate-only` em `MechanicsApiApplication.java`, a classe `DatabaseMigrations.java` e todos os SQLs. Não edite migrations já aplicadas. O procedimento completo está no [guia de migrations](k8s/migrations.md).
 
+#### Ajustes no modelo relacional (Fase 3)
+
+| Migration | Ajuste | Motivo |
+| --- | --- | --- |
+| `V7__adiciona_ativo_em_cliente.sql` | Coluna `cliente.ativo` (`BOOLEAN NOT NULL DEFAULT TRUE`). | A Lambda de autenticação por CPF consulta se o cliente existe e está ativo. Clientes existentes ficam ativos. |
+| `V8__indice_ordem_servico_status_data_abertura.sql` | Índice `ordem_servico (status_id, data_abertura)`, substituindo o índice simples em `status_id`. | Atende a listagem prioritária, que filtra por status e ordena pela data de abertura. |
+
+As duas mudanças são compatíveis com os pods da versão anterior durante o rollout: a coluna tem valor padrão e a API ainda não a mapeia, então cadastros continuam criando clientes ativos.
+
 ## Configuração local e primeiro acesso
 
 ### Banco local
@@ -285,8 +341,18 @@ As rotas de autenticação e documentação são públicas; as demais exigem JWT
 | Movimentações de estoque | `/api/movimentacao-estoque` |
 | Orçamentos | `/api/orcamento` |
 | Ordens de serviço | `/api/ordem-servico` |
+| Listagem prioritária das OS | `GET /api/ordem-servico/listar` |
 | Histórico de status da OS | `GET /api/ordem-servico/{ordemServicoId}/historico-status` |
-| Indicadores | `GET /api/indicadores/tempo-medio-execucao/por-servico/{servicoId}` |
+
+### Listagem prioritária das ordens de serviço
+
+`GET /api/ordem-servico/listar` devolve a fila de trabalho da oficina, para os perfis `ADMIN` e `ATENDENTE`:
+
+1. Só entram ordens em andamento; `FINALIZADA` e `ENTREGUE` ficam de fora da resposta, sem serem apagadas.
+2. A ordem segue a prioridade de status: `EM_EXECUCAO`, `AGUARDANDO_APROVACAO`, `EM_DIAGNOSTICO` e `RECEBIDA`.
+3. Dentro do mesmo status, as ordens mais antigas (menor `dataAbertura`) aparecem primeiro.
+
+A regra fica no caso de uso `ListarOrdensServicoUseCase` e é coberta pelo teste `ConsultasDaOrdemServicoUseCaseTest`. Para consultar as ordens de um cliente específico, use `GET /api/ordem-servico?clienteId=` ou `?cpfCnpj=`.
 
 ### Itens do orçamento e da O.S.
 
@@ -446,16 +512,13 @@ Os relatórios HTML do ZAP são evidências geradas localmente e não são versi
 ├── docs/                                  # Guias, registros e relatórios
 └── src/
     ├── main/java/com/kap/mechanics_api/
-    │   ├── core/                          # Contextos: domínio, use cases e gateways
-    │   ├── adapter/                       # Implementações de persistência
-    │   ├── controller/                    # Endpoints REST
-    │   ├── dto/                           # Contratos HTTP
-    │   ├── infra/                         # Montagem das dependências
-    │   ├── migration/                     # Execução exclusiva do Flyway
-    │   ├── repository/                    # Repositórios JPA
-    │   ├── service/                       # Serviços existentes
-    │   ├── security/                      # JWT e autenticação
-    │   └── config/                        # Segurança e OpenAPI
-    ├── main/resources/db/migration/       # SQLs Flyway V1 a V6
-    └── test/                              # Testes da aplicação
+    │   ├── core/                          # 8 contextos: domain, usecase e gateway
+    │   ├── adapter/
+    │   │   ├── web/                       # Controllers, DTOs, mappers e docs OpenAPI
+    │   │   ├── persistence/               # Gateways JPA, entidades e repositories
+    │   │   └── security/                  # Criptografia de senha
+    │   ├── infra/                         # Montagem dos use cases, segurança/JWT, OpenAPI e erros
+    │   └── migration/                     # Execução exclusiva do Flyway
+    ├── main/resources/db/migration/       # SQLs Flyway V1 a V8
+    └── test/                              # Testes da aplicação e ArchUnit
 ```

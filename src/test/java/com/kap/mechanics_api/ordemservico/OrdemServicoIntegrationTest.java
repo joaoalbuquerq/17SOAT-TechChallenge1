@@ -305,44 +305,6 @@ class OrdemServicoIntegrationTest {
 //                .andExpect(jsonPath("$[1].dataHoraFim").isEmpty());
 //    }
 
-//    @Test
-//    @DisplayName("deve calcular o tempo médio da OS para o serviço informado")
-//    void deveCalcularTempoMedioExecucaoPorServico() throws Exception {
-//        seedStatusOrdemServico();
-//        Usuario usuario = persistirUsuario();
-//        OrcamentoJpaEntity orcamento = persistirOrcamento(StatusOrcamento.APROVADO);
-//        ServicoJpaEntity trocaOleo = servicoRepository.save(new ServicoJpaEntity(
-//                "Troca de óleo", "Troca", new BigDecimal("100.00"), 60, true));
-//        ServicoJpaEntity alinhamento = servicoRepository.save(new ServicoJpaEntity(
-//                "Alinhamento", "Alinhamento", new BigDecimal("80.00"), 30, true));
-//        orcamentoServicoRepository.save(
-//                new OrcamentoServicoJpaEntity(orcamento, trocaOleo, new BigDecimal("100.00")));
-//        orcamentoServicoRepository.save(
-//                new OrcamentoServicoJpaEntity(orcamento, alinhamento, new BigDecimal("80.00")));
-//        OrdemServicoJpaEntity ordemServico =
-//                persistirOrdemServico(orcamento, usuario, StatusOrdemServico.FINALIZADA);
-//
-//        LocalDateTime inicio = LocalDateTime.of(2026, 8, 29, 10, 0);
-//        HistoricoStatusOsJpaEntity execucao = new HistoricoStatusOsJpaEntity(
-//                ordemServico, buscarStatus(StatusOrdemServico.EM_EXECUCAO), inicio);
-//        execucao.setDataHoraFim(inicio.plusMinutes(90));
-//        historicoStatusOsRepository.save(execucao);
-//
-//        mockMvc.perform(get("/api/indicadores/tempo-medio-execucao/por-servico/{servicoId}",
-//                                trocaOleo.getId())
-//                        .with(admin()))
-//                .andExpect(status().isOk())
-//                .andExpect(jsonPath("$.servicoId").value(trocaOleo.getId()))
-//                .andExpect(jsonPath("$.servicoNome").value("Troca de óleo"))
-//                .andExpect(jsonPath("$.tempoMedioMinutos").value(90.00))
-//                .andExpect(jsonPath("$.quantidadeOsConsideradas").value(1));
-//
-//        mockMvc.perform(get("/api/indicadores/tempo-medio-execucao/por-servico/{servicoId}",
-//                                alinhamento.getId())
-//                        .with(atendente()))
-//                .andExpect(status().isForbidden());
-//    }
-
     @Test
     @DisplayName("deve transicionar de EM_DIAGNOSTICO para EM_EXECUCAO acionando a baixa de estoque mesmo sem itens orçados")
     void deveTransicionarParaEmExecucaoSemItensOrcados() throws Exception {
